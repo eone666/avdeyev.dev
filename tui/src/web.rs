@@ -56,6 +56,14 @@ fn error(e: impl std::fmt::Display) -> JsValue {
 fn with<T>(f: impl FnOnce(&mut Browser) -> T) -> T {
     WEB.with_borrow_mut(|web| f(web.as_mut().expect("initialized browser")))
 }
+/// Pixel size for a DomBackend parent of `cells` cells. Ratzilla derives the grid
+/// size as `floor(parent / cell)`; browsers snap layout sizes down (Gecko to
+/// 1/60 px), so an exact `cells * size` can come back as `cells - 1` and the
+/// first draw panics out of bounds (ratatui/ratzilla#188). Half a cell of
+/// slack keeps the floor at `cells`.
+fn grid_px(cells: u16, size: f64) -> f64 {
+    (cells as f64 + 0.5) * size
+}
 fn report(result: Result<(), JsValue>) {
     if let Err(e) = result {
         web_sys::console::error_1(&e);
@@ -205,8 +213,8 @@ impl Browser {
                 "style",
                 &format!(
                     "width:{}px;height:{}px",
-                    width as f64 * self.cell_width,
-                    capacity as f64 * self.cell_height
+                    grid_px(width, self.cell_width),
+                    grid_px(capacity, self.cell_height)
                 ),
             )?;
             self.terminal = Some(
@@ -225,8 +233,8 @@ impl Browser {
             "style",
             &format!(
                 "width:{}px;height:{}px",
-                width as f64 * self.cell_width,
-                height as f64 * self.cell_height
+                grid_px(width, self.cell_width),
+                grid_px(height, self.cell_height)
             ),
         )?;
         Ok(())
@@ -302,7 +310,7 @@ fn draw_help() -> Result<(), JsValue> {
     let width = ((element("help-dialog").client_width() as f64 / cw).floor() as u16).max(32);
     grid.set_attribute(
         "style",
-        &format!("width:{}px;height:{}px", width as f64 * cw, 19. * ch),
+        &format!("width:{}px;height:{}px", grid_px(width, cw), grid_px(19, ch)),
     )?;
     let mut terminal = Terminal::with_options(
         DomBackend::new_by_id("help-grid").map_err(error)?,
