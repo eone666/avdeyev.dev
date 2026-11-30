@@ -1,6 +1,13 @@
 #[path = "../../shared/launch.rs"]
 mod launch;
-pub use launch::terminal_command;
+pub fn terminal_command(origin: &str) -> String {
+    let development = match option_env!("PORTFOLIO_DEV") {
+        Some("1") => true,
+        Some("0") => false,
+        _ => cfg!(debug_assertions),
+    };
+    launch::terminal_command(origin, development)
+}
 #[cfg(target_arch = "wasm32")]
 mod web;
 pub mod widgets;

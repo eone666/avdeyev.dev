@@ -9,3 +9,5 @@
 /public/index.html
 /dist/
 /.wrangler/
+
+/public/checksums.txt

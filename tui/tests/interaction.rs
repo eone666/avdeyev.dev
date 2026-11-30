@@ -75,7 +75,7 @@ fn launch_command_is_web_only() {
             .map(|cell| cell.symbol())
             .collect::<String>();
         assert_eq!(
-            rendered.contains("$: curl -fsSL https://avdeyev.dev | sh"),
+            rendered.contains("$: curl -qfsS https://avdeyev.dev | sh"),
             show
         );
         assert!(!rendered.contains("root@"));

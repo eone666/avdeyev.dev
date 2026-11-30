@@ -156,13 +156,19 @@ fn script_json(value: &Value) -> String {
         .replace('\u{2029}', "\\u2029")
 }
 
-pub fn render(template: &str, portfolio: &Value, resume: &Value) -> Result<String, String> {
+pub fn render(
+    template: &str,
+    portfolio: &Value,
+    resume: &Value,
+    development: bool,
+) -> Result<String, String> {
     let basics = &resume["basics"];
     let origin = string(basics, "url")?.trim_end_matches('/');
     let title = format!("{} | {}", string(basics, "name")?, string(basics, "label")?);
     let description=format!("{} — projects, professional profiles, contact details and CV. A real terminal UI, in your terminal and browser.",title.replace(" | ",", "));
-    let command = launch::terminal_command(origin);
+    let command = launch::terminal_command(origin, development);
     let replacements = [
+        ("{{DEVELOPMENT}}", development.to_string()),
         ("{{TITLE}}", html_escape(&title)),
         ("{{DESCRIPTION}}", html_escape(&description)),
         ("{{ORIGIN}}", html_escape(origin)),
@@ -173,7 +179,13 @@ pub fn render(template: &str, portfolio: &Value, resume: &Value) -> Result<Strin
         ("{{JSON_LD}}", script_json(&schema(portfolio, resume)?)),
         ("{{TERMINAL_COMMAND}}", html_escape(&command)),
         ("{{TERMINAL_COMMAND_JSON}}", script_json(&json!(command))),
-        ("{{ORIGIN_JSON}}", script_json(&json!(origin))),
+        (
+            "{{LOCAL_TERMINAL_COMMAND_JSON}}",
+            script_json(&json!(launch::terminal_command(
+                "http://127.0.0.1",
+                development
+            ))),
+        ),
     ];
     let mut html = template.to_owned();
     for (marker, value) in replacements {
@@ -185,12 +197,23 @@ pub fn render(template: &str, portfolio: &Value, resume: &Value) -> Result<Strin
     Ok(html)
 }
 
-pub fn build(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+pub fn build(root: &Path, development: bool) -> Result<(), Box<dyn std::error::Error>> {
     let portfolio: Value =
         serde_json::from_str(&fs::read_to_string(root.join("tui/content.json"))?)?;
     let resume: Value = serde_json::from_str(&fs::read_to_string(root.join("cv/resume.json"))?)?;
     let template = fs::read_to_string(root.join("web/index.html"))?;
-    let html = render(&template, &portfolio, &resume).map_err(std::io::Error::other)?;
+    let html =
+        render(&template, &portfolio, &resume, development).map_err(std::io::Error::other)?;
+    let mut checksums = String::from("release local\n");
+    for name in ["avdeyev_tui.js", "avdeyev_tui_bg.wasm"] {
+        use sha2::{Digest, Sha256};
+        match fs::read(root.join("public/wasm").join(name)) {
+            Ok(bytes) => checksums.push_str(&format!("{:x}  {name}\n", Sha256::digest(bytes))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    fs::write(root.join("public/checksums.txt"), checksums)?;
     let path = root.join("public/index.html");
     if fs::read_to_string(&path).ok().as_deref() != Some(html.as_str()) {
         fs::write(path, html)?;
@@ -257,17 +280,40 @@ mod tests {
     fn changing_source_origin_updates_metadata_and_launch_instructions() {
         let (portfolio, mut resume) = fixtures();
         resume["basics"]["url"] = json!("https://example.test:8443/");
-        let html = render(include_str!("../../web/index.html"), &portfolio, &resume).unwrap();
-        assert!(html.contains("curl -fsSL https://example.test:8443 | sh"));
+        let html = render(
+            include_str!("../../web/index.html"),
+            &portfolio,
+            &resume,
+            false,
+        )
+        .unwrap();
+        assert!(html.contains("curl -qfsS https://example.test:8443 | sh"));
         assert!(html.contains("href=\"https://example.test:8443\""));
         assert!(html.contains("https://example.test:8443/og-tui.png"));
         assert!(!html.contains("https://avdeyev.dev/"));
     }
     #[test]
+    fn only_development_html_allows_loopback_http() {
+        let (portfolio, resume) = fixtures();
+        let template = include_str!("../../web/index.html");
+        let dev = render(template, &portfolio, &resume, true).unwrap();
+        let production = render(template, &portfolio, &resume, false).unwrap();
+        assert!(dev.contains("const development = true;"));
+        assert!(dev.contains("curl -qfsS http://127.0.0.1"));
+        assert!(production.contains("const development = false;"));
+        assert!(!production.contains("curl -qfsS http://"));
+    }
+    #[test]
     fn static_shell_is_safe_and_contains_no_ui_prerendering() {
         let (mut portfolio, resume) = fixtures();
         portfolio["about"][0] = json!("</script><script>alert(1)</script>");
-        let html = render(include_str!("../../web/index.html"), &portfolio, &resume).unwrap();
+        let html = render(
+            include_str!("../../web/index.html"),
+            &portfolio,
+            &resume,
+            false,
+        )
+        .unwrap();
         assert!(html
             .contains("<main id=\"tui\" aria-label=\"Ivan Avdeyev — terminal portfolio\"></main>"));
         assert!(!html.contains("{{"));
@@ -281,7 +327,7 @@ mod tests {
             .unwrap();
         let parsed: Value = serde_json::from_str(script).unwrap();
         assert_eq!(parsed["@context"], "https://schema.org");
-        assert!(html.contains("curl -fsSL https://avdeyev.dev | sh"));
+        assert!(html.contains("curl -qfsS https://avdeyev.dev | sh"));
         assert!(html.contains("location.origin"));
     }
 }

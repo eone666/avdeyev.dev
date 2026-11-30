@@ -20,7 +20,7 @@ Browser: http://127.0.0.1:5174. Rebuild and restart after source changes.
 ```sh
 cargo run --release -p avdeyev-tui
 # or, while the local server is running:
-curl -fsSL http://127.0.0.1:5174 | sh
+curl -qfsS http://127.0.0.1:5174 | sh
 ```
 
 Arrows or H/J/K/L navigate; Tab/Shift-Tab move focus; Enter opens; C copies
@@ -28,13 +28,38 @@ email; ? opens help; Esc closes it. Q or Ctrl-C exits the native app.
 
 ## Deployment
 
-Push to `master` builds the four native binaries, WASM and CV, publishes native binaries in a
-`build-<commit SHA>` GitHub Release, then deploys WASM, static assets and the Worker.
+Push to `master` builds the four native binaries, optimized WASM/JS and CV,
+publishes all six executable assets in a `build-<commit SHA>` GitHub Release,
+then deploys the static site, launchers, current checksum manifest and Worker.
 Set GitHub secrets `CLOUDFLARE_API_TOKEN` (Workers edit) and `CLOUDFLARE_ACCOUNT_ID`.
 The release repository must be public. `wrangler.jsonc` binds the Worker to
 `avdeyev.dev` as a Custom Domain during deployment.
-WASM is served by Cloudflare at commit-versioned URLs; production `install.sh` downloads only
-from GitHub Releases. Local `cargo xtask serve` uses `install-dev.sh` instead.
+
+`cargo xtask package-release release dist build-<commit-sha>` hashes all six final
+artifacts and writes `dist/checksums.txt`. Only the current manifest is deployed,
+at `https://avdeyev.dev/checksums.txt`, with `Cache-Control: no-cache`. Its first
+line identifies the release; the remaining lines contain SHA-256 and asset names.
+The production `install.sh` is copied literally and always trusts this fixed
+HTTPS origin without following redirects for the manifest. It downloads the
+selected binary directly from the identified GitHub Release and checks its hash
+before execution. No production checksum or executable asset is read from a
+local fallback, and checksums are never obtained from GitHub.
+
+The browser fetches the same manifest with same-origin mode and redirects disabled.
+Because GitHub Release downloads do not provide reliable browser CORS access, the
+Worker proxies only the two named JS/WASM files from that release. The proxy allows
+only HTTPS and explicit GitHub download hosts, forwards no client credentials,
+and does not deploy copies of JS/WASM as static assets. The browser hashes the
+received bytes before importing JS or starting WASM. It reads the manifest once
+per boot so both files belong to the same release even during a deployment.
+These checks trust the delivered HTML/installer and the domain's TLS connection.
+
+`cargo xtask wasm` builds optimized local assets and a `release local` manifest in
+`public/checksums.txt`. Local `cargo xtask serve` serves those directly and uses
+`install-dev.sh` for native terminal previews. Dev builds (`cargo xtask wasm` or `cargo xtask build`) permit HTTP for loopback.
+Production builds use `cargo xtask wasm --production`: HTTP is disabled even on
+localhost, and the WASM launch command permits HTTPS only. CI explicitly selects
+production mode, and release packaging rejects development HTML.
 
 ## Sources and checks
 
@@ -51,3 +76,9 @@ bun run --cwd cv typecheck
 ```
 
 Code: MIT. Personal content and third-party assets: see [LICENSING.md](LICENSING.md).
+
+Production downloads require HTTPS, including curl redirects. The Worker rejects HTTP with 403 and sends HSTS on HTTPS responses. The browser loader refuses redirects; HTTP is allowed only for a same-origin loopback development preview.
+
+The displayed launch command uses `curl -qfsS`: `-q` ignores curlrc and redirects
+are not followed. Its explicit URL uses HTTPS in production and permits HTTP only
+for loopback in a development build.

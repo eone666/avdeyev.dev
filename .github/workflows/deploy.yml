@@ -101,24 +101,19 @@ jobs:
             tar -xzf "$RUNNER_TEMP/binaryen-version_116-x86_64-linux.tar.gz" --strip-components=1 -C "$HOME/.local/binaryen-116"
           fi
           echo "$HOME/.local/binaryen-116/bin" >> "$GITHUB_PATH"
-      - run: cargo xtask wasm
+      - run: cargo xtask wasm --production
       - run: node worker/check-wasm.mjs public/wasm/avdeyev_tui_bg.wasm
-      - name: Prepare versioned static site
-        env:
-          RELEASE_TAG: build-${{ github.sha }}
+      - name: Prepare site and GitHub web assets
         run: |
-          mkdir -p dist
+          mkdir -p dist web-release
           cp -R public/. dist/
-          rm -rf dist/download dist/install-dev.sh
-          mv dist/wasm "$RUNNER_TEMP/portfolio-wasm"
-          mkdir -p "dist/wasm/$RELEASE_TAG"
-          cp "$RUNNER_TEMP/portfolio-wasm/"* "dist/wasm/$RELEASE_TAG/"
-          python3 - <<'PY'
-          import os
-          from pathlib import Path
-          page = Path('dist/index.html')
-          page.write_text(page.read_text().replace('/wasm/avdeyev_tui.js', f'/wasm/{os.environ["RELEASE_TAG"]}/avdeyev_tui.js'))
-          PY
+          cp public/wasm/avdeyev_tui.js public/wasm/avdeyev_tui_bg.wasm web-release/
+          rm -rf dist/wasm dist/download dist/install-dev.sh dist/checksums.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-release
+          path: web-release/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: site
@@ -161,6 +156,18 @@ jobs:
           pattern: native-*
           path: release
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-release
+          path: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+          path: dist
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Package current trusted manifest and launchers
+        run: cargo xtask package-release release dist build-${{ github.sha }}
       - name: Publish complete release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -168,14 +175,24 @@ jobs:
           RELEASE_TAG: build-${{ github.sha }}
         run: |
           cd release
-          sha256sum avdeyev-tui-* > checksums.txt
           if gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' > ../release-draft.txt; then
-            if [ "$(cat ../release-draft.txt)" = false ]; then exit 0; fi
+            if [ "$(cat ../release-draft.txt)" = false ]; then
+              gh release download "$RELEASE_TAG" --dir "$RUNNER_TEMP/published-release"
+              for asset in avdeyev-tui-* avdeyev_tui.js avdeyev_tui_bg.wasm; do
+                cmp "$asset" "$RUNNER_TEMP/published-release/$asset"
+              done
+              exit 0
+            fi
           else
             gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --draft --title "Build $GITHUB_SHA" --generate-notes
           fi
           gh release upload "$RELEASE_TAG" ./* --clobber
           gh release edit "$RELEASE_TAG" --draft=false --latest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: production-site
+          path: dist/
+          if-no-files-found: error
 
   deploy:
     needs: publish
@@ -184,7 +201,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: site
+          name: production-site
           path: dist
       - uses: actions/download-artifact@v4
         with:

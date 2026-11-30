@@ -291,12 +291,13 @@ mod tests {
         );
     }
     #[test]
-    fn production_script_has_a_literal_release_source_without_template_markers() {
+    fn installer_pins_the_trust_origin_and_uses_no_local_download_fallback() {
         let script = include_str!("../../public/install.sh");
-        assert!(script.contains(
-            "tui_base='https://github.com/eone666/avdeyev.dev/releases/latest/download'"
-        ));
+        assert!(script.contains("tui_trusted_origin='https://avdeyev.dev'"));
         assert!(script.contains("tui_proto='=https'"));
+        assert!(script.contains("$tui_trusted_origin/checksums.txt"));
+        assert!(script.contains("--max-redirs 0"));
+        assert!(!script.contains("latest/download"));
         assert!(!script.contains("__TUI_"));
         assert!(!script.contains("localhost"));
         assert!(!script.contains("127.0.0.1"));

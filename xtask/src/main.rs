@@ -1,4 +1,5 @@
 mod metadata;
+mod release;
 use sha2::{Digest, Sha256};
 use std::{
     path::Path,
@@ -14,10 +15,10 @@ fn run(command: &mut Command) -> ExitStatus {
     }
     status
 }
-fn build_web() {
-    metadata::build(Path::new(".")).expect("static metadata generation");
+fn build_web(development: bool) {
     run(Command::new("cargo")
         .env("CARGO_PROFILE_RELEASE_STRIP", "none")
+        .env("PORTFOLIO_DEV", if development { "1" } else { "0" })
         .args([
             "build",
             "--locked",
@@ -47,14 +48,28 @@ fn build_web() {
             "public/wasm/avdeyev_tui_bg.wasm",
         ]));
     }
+    metadata::build(Path::new("."), development).expect("static metadata generation");
 }
 fn main() {
     std::env::set_current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()).unwrap();
+    let development = !std::env::args().skip(2).any(|arg| arg == "--production");
     match std::env::args().nth(1).as_deref().unwrap_or("build") {
-        "metadata" => metadata::build(Path::new(".")).expect("static metadata generation"),
-        "wasm" => build_web(),
+        "metadata" => {
+            metadata::build(Path::new("."), development).expect("static metadata generation")
+        }
+        "wasm" => build_web(development),
+        "package-release" => {
+            let args: Vec<_> = std::env::args().skip(2).collect();
+            assert_eq!(
+                args.len(),
+                3,
+                "package-release <release-dir> <site-dir> <tag>"
+            );
+            release::package(Path::new(&args[0]), Path::new(&args[1]), &args[2])
+                .expect("package trusted release manifest and launchers");
+        }
         "build" => {
-            build_web();
+            build_web(development);
             run(Command::new("cargo").args([
                 "build",
                 "--locked",
@@ -95,7 +110,7 @@ fn main() {
                 .args(std::env::args().skip(2)));
         }
         _ => {
-            eprintln!("Usage: cargo run -p xtask -- [build|wasm|metadata|serve]");
+            eprintln!("Usage: cargo run -p xtask -- [build|wasm|metadata|serve|package-release]");
             std::process::exit(2);
         }
     }

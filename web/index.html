@@ -37,9 +37,65 @@
 <div id="toast" role="status" aria-live="polite" hidden></div>
 <noscript>This terminal UI requires WebAssembly and JavaScript. Run <code>{{TERMINAL_COMMAND}}</code> in your terminal, or <a href="/cv.pdf">read the CV</a>.</noscript>
 <script type="module">
-import init from '/wasm/avdeyev_tui.js';
-const terminalCommand = {{TERMINAL_COMMAND_JSON}}.replace({{ORIGIN_JSON}}, location.origin);
-init().catch(error => { document.getElementById('boot-status').textContent = `Could not load the terminal. Try reloading, or run ${terminalCommand} in your terminal.`; console.error(error); });
+const development = {{DEVELOPMENT}};
+const trustedOrigin = 'https://avdeyev.dev';
+const localPreview = development && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+async function trustedChecksums() {
+    if (location.origin !== trustedOrigin && !localPreview) throw new Error('Untrusted site origin');
+    if (location.protocol !== 'https:' && !(localPreview && location.protocol === 'http:')) {
+        throw new Error('Downloads require HTTPS');
+    }
+    const origin = localPreview ? location.origin : trustedOrigin;
+    const response = await fetch(`${origin}/checksums.txt`, {
+        mode: 'same-origin', redirect: 'error',
+    });
+    if (response.status !== 200) throw new Error('Trusted checksum download failed');
+    const text = await response.text();
+    if (text.length > 4096) throw new Error('Checksum manifest too large');
+    const [header, ...lines] = text.trim().split('\n');
+    const release = header.startsWith('release ') ? header.slice(8) : '';
+    if (!/^build-[0-9a-f]{40}$/.test(release) && !(localPreview && release === 'local')) {
+        throw new Error('Invalid release');
+    }
+    const hashes = new Map();
+    for (const line of lines) {
+        const match = /^([0-9a-f]{64})  ([A-Za-z0-9_.-]+)$/.exec(line);
+        if (!match || hashes.has(match[2])) throw new Error('Invalid trusted checksums');
+        hashes.set(match[2], match[1]);
+    }
+    return {release, hashes};
+}
+async function verifiedBytes(name, {release, hashes}) {
+    const expected = hashes.get(name);
+    if (!expected) throw new Error(`Missing checksum: ${name}`);
+    const path = localPreview && release === 'local'
+        ? `/wasm/${name}` : `/releases/${release}/assets/${name}`;
+    const response = await fetch(path, {mode: 'same-origin', redirect: 'error'});
+    if (response.status !== 200) throw new Error(`Could not load ${name}: ${response.status}`);
+    const bytes = await response.arrayBuffer();
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    const actual = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+    if (actual !== expected) throw new Error(`Checksum mismatch: ${name}`);
+    return bytes;
+}
+async function boot() {
+    const manifest = await trustedChecksums();
+    const [js, wasm] = await Promise.all([
+        verifiedBytes('avdeyev_tui.js', manifest),
+        verifiedBytes('avdeyev_tui_bg.wasm', manifest),
+    ]);
+    const url = URL.createObjectURL(new Blob([js], {type: 'text/javascript'}));
+    try {
+        const {default: init} = await import(url);
+        await init({module_or_path: wasm});
+    } finally {
+        URL.revokeObjectURL(url);
+    }
+}
+const terminalCommand = localPreview
+    ? {{LOCAL_TERMINAL_COMMAND_JSON}}.replace('http://127.0.0.1', location.origin)
+    : {{TERMINAL_COMMAND_JSON}};
+boot().catch(error => { document.getElementById('boot-status').textContent = `Could not load the terminal. Try reloading, or run ${terminalCommand} in your terminal.`; console.error(error); });
 </script>
 </body>
 </html>
